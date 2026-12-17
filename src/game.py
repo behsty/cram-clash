@@ -10,7 +10,7 @@ In both modes:
 - Asking for a tile's clue costs no strike, but that tile is then worth half its points.
 - Repeats, already-revealed answers and AI hiccups cost no strike.
 
-Play in the terminal (uses the real AI for the board):
+Play in the terminal (uses the real AI for the checklist and boards; results are saved):
     python -m src.game data/my_lecture.pdf
 """
 
@@ -207,54 +207,87 @@ def _play_turn(game: Game) -> GuessResult:
     return game.guess(command)
 
 
-def _choose_topic(topics: list) -> object:
-    """Show the checklist and let the player pick a topic (Enter = random)."""
-    print("\nTopics in this lecture:")
-    for number, topic in enumerate(topics, start=1):
-        print(f"  {number:>2}. {topic.name}  ({topic.pages_label})")
-    choice = input("Pick a topic number (Enter = random): ").strip()
-    if choice.isdigit() and 1 <= int(choice) <= len(topics):
-        return topics[int(choice) - 1]
-    return random.choice(topics)
+SEASONAL_ROUNDS = 3
 
 
-def main() -> None:
-    """Play one round in the terminal."""
+def _show_progress(progress: list) -> None:
+    """Print the checklist with a status icon and mastery for each topic."""
+    print("\nTopics  (○ not played   ✗ weak   ~ needs review   ✓ mastered)")
+    for number, item in enumerate(progress, start=1):
+        print(f"  {number:>2}. {item.icon} {item.name:<40} {item.label:>10}   rounds: {item.rounds}")
+
+
+def _play_round(lecture, topic, store, lecture_id: str, missed: list[str] | None = None) -> None:
+    """Make a board for one topic, play it, show the results and save them."""
     from src.board import generate_board
-    from src.checklist import ChecklistError, load_or_build_checklist
-    from src.lecture_loader import LectureError, load_lecture
 
-    parser = argparse.ArgumentParser(description="Play one Cram Clash round in the terminal.")
-    parser.add_argument("lecture")
-    args = parser.parse_args()
+    print(f"\nMaking a board about {topic.name}...")
     try:
-        lecture = load_lecture(args.lecture)
-        checklist = load_or_build_checklist(lecture)
-        topic = _choose_topic(checklist.topics)
-        print(f"Making a board about {topic.name}...")
-        board = generate_board(lecture, topic=topic)
-        choice = input("Mode? [1] Multiple choice (easier)  [2] Open-ended (harder): ").strip()
-    except (LectureError, ChecklistError, BoardError, AIError) as exc:
-        raise SystemExit(f"Error: {exc}")
-    except (KeyboardInterrupt, EOFError):
-        raise SystemExit("\nStopped.")
-
-    game = Game(board, mode="mcq" if choice == "1" else "open")
-    print(f"\nTopic: {board.topic}")
-    try:
-        while not game.is_over:
-            _show_board(game)
-            result = _play_turn(game)
-            extra = f"  (matched by {result.how})" if result.how not in ("", "pick") else ""
-            print(f"-> {result.message}{extra}")
-    except (KeyboardInterrupt, EOFError):
-        print("\nRound stopped.")
+        board = generate_board(lecture, topic=topic, missed=missed)
+    except (BoardError, AIError) as exc:
+        print(f"Error: {exc}")
         return
+    choice = input("Mode? [1] Multiple choice (easier)  [2] Open-ended (harder): ").strip()
+    game = Game(board, mode="mcq" if choice == "1" else "open")
+
+    print(f"\nTopic: {board.topic}")
+    while not game.is_over:
+        _show_board(game)
+        result = _play_turn(game)
+        extra = f"  (matched by {result.how})" if result.how not in ("", "pick") else ""
+        print(f"-> {result.message}{extra}")
 
     _show_board(game)
     print("\nYou found every answer!" if game.won else "\nRound over. Answers you missed:")
     for answer in game.missed_answers():
         print(f"  {answer.text} ({answer.points} pts, page {answer.page}): {answer.explanation}")
+    store.record_round(lecture_id, game)
+    mastery = store.mastery(lecture_id, board.topic)
+    print(f"Saved. Your mastery of {board.topic} is now {mastery:.0%}.")
+
+
+def main() -> None:
+    """Terminal menu: pick a topic, play the Seasonal Quiz, or see progress."""
+    from src.checklist import ChecklistError, fingerprint, load_or_build_checklist
+    from src.lecture_loader import LectureError, load_lecture
+    from src.weakness_store import WeaknessStore
+
+    parser = argparse.ArgumentParser(description="Play Cram Clash in the terminal.")
+    parser.add_argument("lecture")
+    args = parser.parse_args()
+    try:
+        lecture = load_lecture(args.lecture)
+        checklist = load_or_build_checklist(lecture)
+    except (LectureError, ChecklistError, AIError) as exc:
+        raise SystemExit(f"Error: {exc}")
+
+    lecture_id, topics = fingerprint(lecture), checklist.topics
+    with WeaknessStore() as store:
+        try:
+            while True:
+                print("\n[1] Pick a topic   [2] Seasonal Quiz (your weakest topics)   [3] Progress   [q] Quit")
+                choice = input("> ").strip().lower()
+                if choice == "1":
+                    _show_progress(store.topic_progress(lecture_id, topics))
+                    pick = input("Topic number (Enter = random): ").strip()
+                    topic = (topics[int(pick) - 1] if pick.isdigit() and 1 <= int(pick) <= len(topics)
+                             else random.choice(topics))
+                    _play_round(lecture, topic, store, lecture_id)
+                elif choice == "2":
+                    weakest = store.weakest_topics(lecture_id, topics, SEASONAL_ROUNDS)
+                    if not weakest:
+                        print("Play a few topics first, so the Seasonal Quiz knows your weak spots.")
+                        continue
+                    for number, topic in enumerate(weakest, start=1):
+                        print(f"\n=== Seasonal Quiz round {number} of {len(weakest)} ===")
+                        _play_round(lecture, topic, store, lecture_id,
+                                    missed=store.missed_before(lecture_id, topic.name))
+                elif choice == "3":
+                    _show_progress(store.topic_progress(lecture_id, topics))
+                elif choice in ("q", "quit"):
+                    break
+        except (KeyboardInterrupt, EOFError):
+            print("\nStopped. Unfinished rounds are not saved.")
 
 
 if __name__ == "__main__":

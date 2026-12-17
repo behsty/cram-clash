@@ -185,11 +185,13 @@ def _check_topic_pages(board: Board, first: int, last: int) -> None:
 
 
 def generate_board(lecture: Lecture, focus_topics: list[str] | None = None,
-                   ask: Callable[..., str] = ask_ai, topic: Topic | None = None) -> Board:
+                   ask: Callable[..., str] = ask_ai, topic: Topic | None = None,
+                   missed: list[str] | None = None) -> Board:
     """Ask the AI for a board and return it once it passes every check (one retry allowed).
 
     With a checklist `topic`, only that topic's pages (plus one page either side) are sent,
     which keeps requests small, and the board gets the checklist's topic name.
+    `missed` (Seasonal Quiz) lists answers the player missed before, so they tend to come back.
     `ask` can be replaced in tests with a fake function, so tests never call the real AI.
     """
     if topic is None:
@@ -198,7 +200,7 @@ def generate_board(lecture: Lecture, focus_topics: list[str] | None = None,
     else:
         first, last = max(1, topic.first_page - 1), min(lecture.page_count, topic.last_page + 1)
         prompt = make_board_prompt(lecture.title, lecture.pages_text(first, last), focus_topics,
-                                   topic=topic.name, key_terms=list(topic.key_terms))
+                                   topic=topic.name, key_terms=list(topic.key_terms), missed=missed)
     last_error = None
     for _ in range(MAX_ATTEMPTS):
         reply = ask(BOARD_SYSTEM_PROMPT, prompt, effort="medium", max_tokens=8000)

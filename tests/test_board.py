@@ -198,3 +198,14 @@ def test_topic_board_with_answers_from_other_pages_is_rejected():
     with pytest.raises(BoardError, match="only covers pages 4 to 6"):
         generate_board(SIX_PAGES, ask=fake_ask, topic=Topic("Later topic", 5, 6, ("a", "b")))
     assert len(prompts) == 2                                   # it did retry once
+
+
+def test_previously_missed_answers_reach_the_topic_prompt():
+    seen = {}
+
+    def fake_ask(system, user, **kwargs):
+        seen["prompt"] = user
+        return reply()
+
+    generate_board(SIX_PAGES, ask=fake_ask, topic=Topic("Factors", 1, 3, ("pH", "heat")), missed=["Inhibitors"])
+    assert "missed these answers before" in seen["prompt"] and "Inhibitors" in seen["prompt"]

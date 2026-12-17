@@ -96,12 +96,16 @@ def make_checklist_prompt(lecture_title: str, lecture_text: str) -> str:
 
 def make_board_prompt(lecture_title: str, lecture_text: str,
                       focus_topics: list[str] | None = None, *,
-                      topic: str | None = None, key_terms: list[str] | None = None) -> str:
+                      topic: str | None = None, key_terms: list[str] | None = None,
+                      missed: list[str] | None = None) -> str:
     """Build the user message asking for one board: about one checklist topic, weak topics, or any topic."""
     if topic:
         task = f"Create one board about this topic from the lecture: {topic}."
         if key_terms:
             task += " Key terms for this topic: " + "; ".join(key_terms) + "."
+        if missed:
+            task += (" The player missed these answers before, so include them if the pages support them: "
+                     + "; ".join(missed) + ".")
         task += " Use only answers from the pages given."
     elif focus_topics:
         task = ("Create one board about these topics the player has struggled with: "
