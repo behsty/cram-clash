@@ -32,9 +32,14 @@ class Lecture:
         return len(self.pages)
 
     def to_prompt_text(self) -> str:
-        """Join the pages with [Page N] markers so the AI can cite page numbers."""
-        return "\n\n".join(f"[Page {number}]\n{text}"
-                           for number, text in enumerate(self.pages, start=1) if text)
+        """The whole lecture, with [Page N] markers so the AI can cite page numbers."""
+        return self.pages_text(1, self.page_count)
+
+    def pages_text(self, first: int, last: int) -> str:
+        """Only pages first..last (kept inside the lecture), with their real [Page N] numbers."""
+        first, last = max(1, first), min(self.page_count, last)
+        return "\n\n".join(f"[Page {number}]\n{self.pages[number - 1]}"
+                           for number in range(first, last + 1) if self.pages[number - 1])
 
 
 def _clean(text: str) -> str:

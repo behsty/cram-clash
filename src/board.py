@@ -17,11 +17,14 @@ import argparse
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from src.ai_client import AIError, ask_ai
 from src.lecture_loader import Lecture, LectureError
 from src.prompts import BOARD_SYSTEM_PROMPT, make_board_prompt
+
+if TYPE_CHECKING:                   # only for type hints; checklist.py imports this module
+    from src.checklist import Topic
 
 MIN_ANSWERS, MAX_ANSWERS = 4, 6
 TOTAL_POINTS = 100
@@ -173,22 +176,43 @@ def parse_board(reply: str, page_count: int) -> Board:
     return Board(topic, question, cleaned, _parse_distractors(data, cleaned))
 
 
+def _check_topic_pages(board: Board, first: int, last: int) -> None:
+    """A topic board was only shown pages first..last, so its answers must come from there."""
+    for answer in board.answers:
+        if not first <= answer.page <= last:
+            raise BoardError(f"{answer.text!r} is on page {answer.page}, but this topic only covers "
+                             f"pages {first} to {last}")
+
+
 def generate_board(lecture: Lecture, focus_topics: list[str] | None = None,
-                   ask: Callable[..., str] = ask_ai) -> Board:
+                   ask: Callable[..., str] = ask_ai, topic: Topic | None = None) -> Board:
     """Ask the AI for a board and return it once it passes every check (one retry allowed).
 
+    With a checklist `topic`, only that topic's pages (plus one page either side) are sent,
+    which keeps requests small, and the board gets the checklist's topic name.
     `ask` can be replaced in tests with a fake function, so tests never call the real AI.
     """
-    prompt = make_board_prompt(lecture.title, lecture.to_prompt_text(), focus_topics)
+    if topic is None:
+        first, last = 1, lecture.page_count
+        prompt = make_board_prompt(lecture.title, lecture.to_prompt_text(), focus_topics)
+    else:
+        first, last = max(1, topic.first_page - 1), min(lecture.page_count, topic.last_page + 1)
+        prompt = make_board_prompt(lecture.title, lecture.pages_text(first, last), focus_topics,
+                                   topic=topic.name, key_terms=list(topic.key_terms))
     last_error = None
     for _ in range(MAX_ATTEMPTS):
         reply = ask(BOARD_SYSTEM_PROMPT, prompt, effort="medium", max_tokens=8000)
         try:
-            return parse_board(reply, lecture.page_count)
+            board = parse_board(reply, lecture.page_count)
+            _check_topic_pages(board, first, last)
         except BoardError as exc:
             last_error = exc
             prompt = (prompt + f"\n\nYour previous board was rejected because {exc}. "
                       "Fix this and reply again with ONLY the JSON object.")
+            continue
+        if topic is not None:
+            board.topic = topic.name
+        return board
     raise BoardError(f"The AI could not make a valid board ({last_error}). Please try again.")
 
 

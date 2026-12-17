@@ -161,3 +161,40 @@ def test_distractor_that_secretly_matches_an_answer_is_dropped():
 def test_at_most_five_distractors_kept():
     data = {**GOOD, "distractors": ["Active site", "Product", "Cofactors", "Coenzymes", "Catalyst", "Lock and key"]}
     assert len(parse_board(reply(data), page_count=3).distractors) == 5
+
+
+# ----- boards for one checklist topic --------------------------------------------
+
+from src.checklist import Topic  # noqa: E402
+
+SIX_PAGES = Lecture("Enzymes", ["temperature page", "pH page", "inhibitor page",
+                                "substrate page", "unrelated page five", "far away page six"])
+
+
+def test_topic_board_only_gets_its_pages_and_the_checklist_name():
+    seen = {}
+
+    def fake_ask(system, user, **kwargs):
+        seen["prompt"] = user
+        return reply()
+
+    topic = Topic("Factors affecting enzymes", 2, 3, ("pH", "temperature"))
+    board = generate_board(SIX_PAGES, ask=fake_ask, topic=topic)
+    assert board.topic == "Factors affecting enzymes"          # not the AI's "Enzymes"
+    for page in (1, 2, 3, 4):                                  # topic pages plus one either side
+        assert f"[Page {page}]" in seen["prompt"]
+    assert "[Page 5]" not in seen["prompt"] and "[Page 6]" not in seen["prompt"]
+    assert "Key terms for this topic: pH; temperature" in seen["prompt"]
+
+
+def test_topic_board_with_answers_from_other_pages_is_rejected():
+    """Pages 5-6 (plus page 4) were sent, but the answers cite pages 1-3."""
+    prompts = []
+
+    def fake_ask(system, user, **kwargs):
+        prompts.append(user)
+        return reply()
+
+    with pytest.raises(BoardError, match="only covers pages 4 to 6"):
+        generate_board(SIX_PAGES, ask=fake_ask, topic=Topic("Later topic", 5, 6, ("a", "b")))
+    assert len(prompts) == 2                                   # it did retry once

@@ -207,23 +207,41 @@ def _play_turn(game: Game) -> GuessResult:
     return game.guess(command)
 
 
+def _choose_topic(topics: list) -> object:
+    """Show the checklist and let the player pick a topic (Enter = random)."""
+    print("\nTopics in this lecture:")
+    for number, topic in enumerate(topics, start=1):
+        print(f"  {number:>2}. {topic.name}  ({topic.pages_label})")
+    choice = input("Pick a topic number (Enter = random): ").strip()
+    if choice.isdigit() and 1 <= int(choice) <= len(topics):
+        return topics[int(choice) - 1]
+    return random.choice(topics)
+
+
 def main() -> None:
     """Play one round in the terminal."""
     from src.board import generate_board
+    from src.checklist import ChecklistError, load_or_build_checklist
     from src.lecture_loader import LectureError, load_lecture
 
     parser = argparse.ArgumentParser(description="Play one Cram Clash round in the terminal.")
     parser.add_argument("lecture")
     args = parser.parse_args()
     try:
-        board = generate_board(load_lecture(args.lecture))
-    except (LectureError, BoardError, AIError) as exc:
-        raise SystemExit(f"Error: {exc}")
-
-    print(f"Topic: {board.topic}")
-    try:
+        lecture = load_lecture(args.lecture)
+        checklist = load_or_build_checklist(lecture)
+        topic = _choose_topic(checklist.topics)
+        print(f"Making a board about {topic.name}...")
+        board = generate_board(lecture, topic=topic)
         choice = input("Mode? [1] Multiple choice (easier)  [2] Open-ended (harder): ").strip()
-        game = Game(board, mode="mcq" if choice == "1" else "open")
+    except (LectureError, ChecklistError, BoardError, AIError) as exc:
+        raise SystemExit(f"Error: {exc}")
+    except (KeyboardInterrupt, EOFError):
+        raise SystemExit("\nStopped.")
+
+    game = Game(board, mode="mcq" if choice == "1" else "open")
+    print(f"\nTopic: {board.topic}")
+    try:
         while not game.is_over:
             _show_board(game)
             result = _play_turn(game)
