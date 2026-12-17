@@ -14,8 +14,8 @@ their weak topics so the next quiz focuses on them.
 ## Tech Stack
 
 - **Language:** Python 3.10 or later (tested on Python 3.11)
-- **Web interface:** Gradio (the same library used in the course labs), with custom CSS for the game-show look
-- **AI:** Groq (model `qwen/qwen3.8-27b`, free tier), or the Claude API (Claude Sonnet 5.5) by changing one line in `.env`
+- **Web interface:** Gradio with custom CSS for the game-show look
+- **AI:** Groq (model `qwen/qwen3.8-27b`, free tier)
 - **Other libraries:** pypdf (reading lecture PDFs), SQLite (saving results), python-dotenv (settings), pytest (tests)
 
 ## How It Works
