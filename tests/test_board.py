@@ -57,10 +57,8 @@ def test_json_inside_code_fences_accepted():
     (changed(points=True), "whole-number points"),
     (changed(page=9), "page 9"),
     (changed(text="temperature"), "more than once"),
-    (changed(explanation=""), "explanation"),
     ({**GOOD, "question": ""}, "question"),
     (changed(aliases="temp"), "aliases"),
-    (changed(clue=""), "clue"),
     ({**GOOD, "distractors": "Product"}, "distractors"),
     ({**GOOD, "distractors": ["Product", "Active site"]}, "at least 3 distractors"),
 ])
@@ -209,3 +207,24 @@ def test_previously_missed_answers_reach_the_topic_prompt():
 
     generate_board(SIX_PAGES, ask=fake_ask, topic=Topic("Factors", 1, 3, ("pH", "heat")), missed=["Inhibitors"])
     assert "missed these answers before" in seen["prompt"] and "Inhibitors" in seen["prompt"]
+
+
+def test_missing_explanation_gets_a_page_fallback():
+    """A forgotten explanation should not throw the board away; point the player to the page instead."""
+    data = copy.deepcopy(GOOD)
+    del data["answers"][0]["explanation"]
+    board = parse_board(reply(data), page_count=3)
+    ph = next(a for a in board.answers if a.text == "pH")
+    assert ph.explanation == "Covered on page 2 of the lecture."
+
+
+def test_missing_clue_is_allowed_and_long_text_is_shortened():
+    board = parse_board(reply(changed(clue="", explanation="x" * 500)), page_count=3)
+    ph = next(a for a in board.answers if a.text == "pH")
+    assert ph.clue == "" and len(ph.explanation) == 300 and ph.explanation.endswith("…")
+
+
+def test_rejected_attempts_are_printed_for_debugging(capsys):
+    replies = iter([reply(changed(points=30)), reply()])
+    generate_board(LECTURE, ask=lambda system, user, **kwargs: next(replies))
+    assert "Board attempt 1 rejected: the points add up to 105" in capsys.readouterr().err

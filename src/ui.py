@@ -16,6 +16,7 @@ from __future__ import annotations
 import html
 import re
 import shutil
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -67,11 +68,13 @@ class Session:
 # ----- small helpers ------------------------------------------------------------------
 
 def _say(session: Session, message: str, error: bool = False) -> Session:
+    """Set the message shown above the board (shown in red if it is an error)."""
     session.message, session.is_error = message, error
     return session
 
 
 def _reset_effects(session: Session) -> None:
+    """Clear the flip and strike animations from the previous turn."""
     session.just_revealed, session.just_struck = None, False
 
 
@@ -81,6 +84,7 @@ def _safe_name(title: str) -> str:
 
 
 def _find_topic(session: Session, name: str) -> Topic | None:
+    """Find a checklist topic by its name."""
     if session.checklist is None:
         return None
     return next((t for t in session.checklist.topics if t.name == name), None)
@@ -150,6 +154,7 @@ def open_saved_lecture(session: Session, file_name: str | None, services: Servic
 
 def _start(session: Session, topic: Topic, mode: str, services: Services,
            missed: list[str] | None = None) -> Session:
+    """Ask the AI for a board on this topic and start a new round with it."""
     try:
         board = generate_board(session.lecture, ask=services.ask, topic=topic, missed=missed)
     except (BoardError, AIError) as exc:
@@ -222,17 +227,20 @@ def _after(session: Session, result: GuessResult, services: Services) -> Session
 
 
 def _no_game(session: Session) -> Session | None:
+    """Return an error message if no round has been started yet."""
     if session.game is None:
         return _say(session, "Start a round first.", error=True)
     return None
 
 
 def submit_guess(session: Session, text: str, services: Services = DEFAULT) -> Session:
+    """Open-ended mode: check a typed guess."""
     _reset_effects(session)
     return _no_game(session) or _after(session, session.game.guess(text or ""), services)
 
 
 def submit_pick(session: Session, option: str | None, services: Services = DEFAULT) -> Session:
+    """Multiple-choice mode: check a picked option."""
     _reset_effects(session)
     if _no_game(session):
         return session
@@ -242,6 +250,7 @@ def submit_pick(session: Session, option: str | None, services: Services = DEFAU
 
 
 def ask_clue(session: Session, tile: str | int | None, services: Services = DEFAULT) -> Session:
+    """Show the clue for a tile, which halves that tile's points."""
     _reset_effects(session)
     if _no_game(session):
         return session
@@ -250,13 +259,33 @@ def ask_clue(session: Session, tile: str | int | None, services: Services = DEFA
     return _after(session, session.game.use_clue(int(tile)), services)
 
 
+def run_safely(action: Callable[..., Session], session: Session | None, *args) -> Session:
+    """Run a page action; if an unexpected bug happens, say exactly what failed instead of crashing.
+
+    Expected problems (bad file, AI down, invalid board) are already handled inside each action.
+    This is the last line of defence for bugs nobody has found yet: the page shows which action
+    failed and the error, and the full traceback is printed in the terminal for debugging.
+    """
+    session = session or Session()
+    try:
+        return action(session, *args)
+    except Exception as exc:                        # noqa: BLE001 - deliberate last-resort catch
+        traceback.print_exc()
+        name = action.__name__.strip("_").replace("_", " ")
+        return _say(session, f"Something unexpected went wrong in '{name}': {type(exc).__name__}: {exc}. "
+                             "The game is still running; please try again. Full details are in the terminal.",
+                    error=True)
+
+
 # ----- what the controls should offer ---------------------------------------------------
 
 def topic_names(session: Session) -> list[str]:
+    """Names of the checklist topics, for the topic dropdown."""
     return [t.name for t in session.checklist.topics] if session.checklist else []
 
 
 def mcq_options(session: Session) -> list[str]:
+    """Options still available to pick in multiple-choice mode."""
     game = session.game
     return game.remaining_options() if game and game.mode == "mcq" and not game.is_over else []
 
@@ -270,6 +299,7 @@ def clue_tiles(session: Session) -> list[str]:
 
 
 def is_playing(session: Session) -> bool:
+    """True while a round is in progress."""
     return session.game is not None and not session.game.is_over
 
 
@@ -279,6 +309,7 @@ e = html.escape
 
 
 def render_message(session: Session) -> str:
+    """Draw the message bar as HTML (the text is escaped)."""
     kind = "cc-msg cc-msg-error" if session.is_error else "cc-msg"
     return f'<div class="{kind}">{e(session.message)}</div>'
 

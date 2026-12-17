@@ -179,3 +179,14 @@ def test_ai_and_player_text_is_escaped(tmp_path, lecture_file):
 
     ui.submit_guess(session, "<img src=x onerror=alert(1)>", evil)
     assert "<img" not in ui.render_message(session)
+
+
+def test_unexpected_bug_shows_exactly_what_failed(capsys):
+    """A bug inside an action becomes a precise message, not a crash; the traceback goes to the terminal."""
+    def submit_guess(session, text):
+        raise KeyError("match")
+
+    session = ui.run_safely(submit_guess, None, "pH")
+    assert session.is_error
+    assert "'submit guess'" in session.message and "KeyError" in session.message and "match" in session.message
+    assert "Traceback" in capsys.readouterr().err

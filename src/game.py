@@ -44,6 +44,7 @@ class Game:
     """One round on one board: revealed tiles, clues used, strikes and score."""
 
     def __init__(self, board: Board, ask: Callable[..., str] = ask_ai, mode: str = "open"):
+        """Start a round on a board; in MCQ mode the answers and wrong options are shuffled together."""
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
         self.board = board

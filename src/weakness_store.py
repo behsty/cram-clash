@@ -65,6 +65,7 @@ class TopicProgress:
 
     @property
     def icon(self) -> str:
+        """The symbol shown for this status on the checklist."""
         return STATUS_ICONS[self.status]
 
     @property
@@ -74,6 +75,7 @@ class TopicProgress:
 
 
 def _status(mastery: float | None) -> str:
+    """Turn a mastery score into a status: new, weak, review or mastered."""
     if mastery is None:
         return "new"
     if mastery < WEAK_BELOW:
@@ -94,18 +96,22 @@ class WeaknessStore:
     """Read and write the player's results. Use `with WeaknessStore() as store:` to close it properly."""
 
     def __init__(self, path: str | Path = DB_PATH):
+        """Open (or create) the database file and make sure the tables exist."""
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
         self._db.executescript(SCHEMA)          # creates the tables the first time only
 
     def close(self) -> None:
+        """Close the database connection."""
         self._db.close()
 
     def __enter__(self) -> WeaknessStore:
+        """Let the store be used in a with-block."""
         return self
 
     def __exit__(self, *exc_info) -> None:
+        """Close the database at the end of a with-block."""
         self.close()
 
     # ----- writing -----------------------------------------------------------------

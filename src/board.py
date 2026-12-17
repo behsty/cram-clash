@@ -2,7 +2,7 @@
 
 The AI only *proposes* a board. This module decides whether it is acceptable:
 4-6 answers, whole-number points adding up to 100, no duplicates, real page numbers,
-a clue for every answer (masked if it gives the answer away), and 3-5 wrong options
+a clue for answers that have one (masked if it gives the answer away), and 3-5 wrong options
 for multiple-choice mode that do not secretly match a real answer.
 If the reply breaks a rule, the AI gets one retry with the reason it was rejected.
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable
 
@@ -118,6 +119,15 @@ def _parse_distractors(data: dict, answers: list[Answer]) -> list[str]:
     return kept[:MAX_DISTRACTORS]
 
 
+def _optional_text(data: dict, key: str, max_len: int) -> str:
+    """Read a nice-to-have text field: missing or empty gives "", and very long text is shortened."""
+    value = data.get(key)
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    return value if len(value) <= max_len else value[:max_len - 1].rstrip() + "…"
+
+
 def parse_board(reply: str, page_count: int) -> Board:
     """Check the AI's reply against every board rule and return a Board, or raise BoardError."""
     data = extract_json(reply)
@@ -134,14 +144,16 @@ def parse_board(reply: str, page_count: int) -> Board:
         if not isinstance(item, dict):
             raise BoardError(f"{where} must be a JSON object")
         text = _text_field(item, "text", where, 60)
-        explanation = _text_field(item, "explanation", where, 300)
-        clue = _text_field(item, "clue", where, 200)
+        # Explanation and clue are nice to have: a missing one should not throw away a good board.
+        explanation = _optional_text(item, "explanation", 300)
+        clue = _optional_text(item, "clue", 200)
 
         points, page = item.get("points"), item.get("page")
         if not isinstance(points, int) or isinstance(points, bool) or points < 1:
             raise BoardError(f"{where} needs whole-number points of at least 1")
         if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= page_count:
             raise BoardError(f"{where} has page {page!r}, but the lecture has pages 1 to {page_count}")
+        explanation = explanation or f"Covered on page {page} of the lecture."
 
         key = normalise(text)
         if key in seen:
@@ -202,12 +214,13 @@ def generate_board(lecture: Lecture, focus_topics: list[str] | None = None,
         prompt = make_board_prompt(lecture.title, lecture.pages_text(first, last), focus_topics,
                                    topic=topic.name, key_terms=list(topic.key_terms), missed=missed)
     last_error = None
-    for _ in range(MAX_ATTEMPTS):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
         reply = ask(BOARD_SYSTEM_PROMPT, prompt, effort="medium", max_tokens=8000)
         try:
             board = parse_board(reply, lecture.page_count)
             _check_topic_pages(board, first, last)
         except BoardError as exc:
+            print(f"Board attempt {attempt} rejected: {exc}", file=sys.stderr)   # for debugging in the terminal
             last_error = exc
             prompt = (prompt + f"\n\nYour previous board was rejected because {exc}. "
                       "Fix this and reply again with ONLY the JSON object.")

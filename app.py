@@ -39,9 +39,10 @@ def refresh(session: ui.Session):
 
 
 def handler(action):
-    """Wrap a src/ui.py function so it gets a session (new on first use) and returns refresh()."""
+    """Wrap a src/ui.py function so it runs safely (see ui.run_safely) and the page is redrawn after it."""
     def run(session, *args):
-        return refresh(action(session or ui.Session(), *args))
+        """Run the action with this tab's session, then redraw everything."""
+        return refresh(ui.run_safely(action, session, *args))
     return run
 
 
