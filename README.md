@@ -137,6 +137,4 @@ explanation, and your progress is saved.
 
 ## AI Use
 
-The code was written with help from Claude (an AI assistant). I came up with the game idea and the
-main design decisions, tested each step as it was built, and played the game myself to check that
-it worked.
+The code was written with help from Claude. I came up with the idea and tested, debugged and vetted through the codes to ensure concepts from lessons are applied properly.
