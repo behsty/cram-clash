@@ -129,11 +129,13 @@ explanation, and your progress is saved.
 - **One player only.** There are no accounts, so everyone using the same computer shares one set of
   progress. A round that is not finished is lost if the app is restarted.
 - **Scanned PDFs do not work.** The lecture needs selectable text, because there is no OCR.
+- **Time Constrain** did not allow for more features to be implemented. (Account login over local cache, versatile quiz types, process kill/timeout)
 
 ## Future Improvements
 
 - Add a "steal" round with a computer opponent and a timer, to make it feel more like a real game show.
 - Let students edit the topic checklist, and add user accounts so classmates can each track their own progress.
+- Add a local harnessed AI bot that further elaborates using both local and web hybrid answers.
 
 ## AI Use
 
