@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from src.board import BoardError, generate_board, normalise, parse_board
+from src.board import CLUE_MASK, BoardError, generate_board, mask_clue, normalise, parse_board
 from src.lecture_loader import Lecture
 from src.prompts import BOARD_SYSTEM_PROMPT
 
@@ -16,11 +16,12 @@ GOOD = {
     "topic": "Enzymes",
     "question": "Name factors that affect enzyme activity",
     "answers": [
-        {"text": "pH", "points": 25, "aliases": ["acidity"], "page": 2, "explanation": "Each enzyme has an ideal pH."},
-        {"text": "Temperature", "points": 35, "aliases": ["temp", "heat"], "page": 1, "explanation": "Heat changes the rate."},
-        {"text": "Substrate concentration", "points": 20, "aliases": ["amount of substrate"], "page": 2, "explanation": "More substrate, faster, up to a limit."},
-        {"text": "Inhibitors", "points": 20, "aliases": ["blockers"], "page": 3, "explanation": "Inhibitors slow enzymes down."},
+        {"text": "pH", "points": 25, "aliases": ["acidity"], "page": 2, "explanation": "Each enzyme has an ideal pH.", "clue": "How acidic or basic the solution is."},
+        {"text": "Temperature", "points": 35, "aliases": ["temp", "heat"], "page": 1, "explanation": "Heat changes the rate.", "clue": "How hot or cold the reaction is."},
+        {"text": "Substrate concentration", "points": 20, "aliases": ["amount of substrate"], "page": 2, "explanation": "More substrate, faster, up to a limit.", "clue": "How much of the molecule the enzyme acts on is present."},
+        {"text": "Inhibitors", "points": 20, "aliases": ["blockers"], "page": 3, "explanation": "Inhibitors slow enzymes down.", "clue": "Molecules that block the active site."},
     ],
+    "distractors": ["Active site", "Activation energy", "Product"],
 }
 
 
@@ -59,6 +60,9 @@ def test_json_inside_code_fences_accepted():
     (changed(explanation=""), "explanation"),
     ({**GOOD, "question": ""}, "question"),
     (changed(aliases="temp"), "aliases"),
+    (changed(clue=""), "clue"),
+    ({**GOOD, "distractors": "Product"}, "distractors"),
+    ({**GOOD, "distractors": ["Product", "Active site"]}, "at least 3 distractors"),
 ])
 def test_rule_breaking_boards_rejected(data, message):
     """Each broken rule is rejected with a reason that can be sent back to the AI."""
@@ -133,3 +137,27 @@ def test_focus_topics_and_page_markers_reach_the_prompt():
 
     generate_board(LECTURE, focus_topics=["pH", "inhibitors"], ask=fake_ask)
     assert "pH; inhibitors" in seen["prompt"] and "[Page 3]" in seen["prompt"]
+
+
+def test_clue_that_gives_away_the_answer_is_masked():
+    """If the AI's clue names the answer or an alias, the code hides it."""
+    board = parse_board(reply(changed(clue="The pH (or acidity) of the solution.")), page_count=3)
+    ph = next(a for a in board.answers if a.text == "pH")
+    assert ph.clue == f"The {CLUE_MASK} (or {CLUE_MASK}) of the solution."
+
+
+def test_mask_clue_only_hides_whole_words():
+    """'temp' inside 'contemplate' is not the answer, so it stays."""
+    assert mask_clue("Contemplate the temp.", ["temp"]) == f"Contemplate the {CLUE_MASK}."
+
+
+def test_distractor_that_secretly_matches_an_answer_is_dropped():
+    """Wrong options must really be wrong: an answer, an alias or a typo of one is removed."""
+    data = {**GOOD, "distractors": ["Temprature", "acidity", "PH", "Active site", "Product", "Cofactors"]}
+    board = parse_board(reply(data), page_count=3)
+    assert board.distractors == ["Active site", "Product", "Cofactors"]
+
+
+def test_at_most_five_distractors_kept():
+    data = {**GOOD, "distractors": ["Active site", "Product", "Cofactors", "Coenzymes", "Catalyst", "Lock and key"]}
+    assert len(parse_board(reply(data), page_count=3).distractors) == 5

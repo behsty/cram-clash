@@ -1,7 +1,9 @@
 """Create a game board with the AI, and check the AI's reply before the game uses it.
 
 The AI only *proposes* a board. This module decides whether it is acceptable:
-4-6 answers, whole-number points adding up to 100, no duplicates, real page numbers.
+4-6 answers, whole-number points adding up to 100, no duplicates, real page numbers,
+a clue for every answer (masked if it gives the answer away), and 3-5 wrong options
+for multiple-choice mode that do not secretly match a real answer.
 If the reply breaks a rule, the AI gets one retry with the reason it was rejected.
 
 Command-line check (uses the real AI, costs a few cents):
@@ -23,7 +25,9 @@ from src.prompts import BOARD_SYSTEM_PROMPT, make_board_prompt
 
 MIN_ANSWERS, MAX_ANSWERS = 4, 6
 TOTAL_POINTS = 100
+MIN_DISTRACTORS, MAX_DISTRACTORS = 3, 5
 MAX_ATTEMPTS = 2            # first try + one retry
+CLUE_MASK = "____"
 
 
 class BoardError(ValueError):
@@ -39,6 +43,7 @@ class Answer:
     page: int
     explanation: str
     aliases: tuple[str, ...] = ()
+    clue: str = ""
 
 
 @dataclass
@@ -48,6 +53,7 @@ class Board:
     topic: str
     question: str
     answers: list[Answer] = field(default_factory=list)
+    distractors: list[str] = field(default_factory=list)    # wrong options for multiple-choice mode
 
 
 def normalise(text: str) -> str:
@@ -80,6 +86,35 @@ def _text_field(data: dict, key: str, where: str, max_len: int) -> str:
     return value.strip()
 
 
+def mask_clue(clue: str, names: list[str]) -> str:
+    """Hide the answer (and its aliases) if the clue gives it away: "The prior is..." -> "The ____ is..."."""
+    for name in sorted((n for n in names if n.strip()), key=len, reverse=True):
+        clue = re.sub(rf"(?<!\w){re.escape(name.strip())}(?!\w)", CLUE_MASK, clue, flags=re.IGNORECASE)
+    return clue
+
+
+def _parse_distractors(data: dict, answers: list[Answer]) -> list[str]:
+    """Read the wrong options, dropping any that duplicate each other or secretly match a real answer."""
+    from src.matcher import guess_key, is_typo     # imported here because matcher imports this module
+
+    raw = data.get("distractors")
+    if not isinstance(raw, list) or not all(isinstance(d, str) for d in raw):
+        raise BoardError("the board needs 'distractors': a list of wrong options")
+    real = [guess_key(name) for answer in answers for name in (answer.text, *answer.aliases)]
+    kept, seen = [], set()
+    for option in (d.strip() for d in raw):
+        key = guess_key(option)
+        if (not key or len(option) > 60 or key in seen
+                or any(key == r or is_typo(key, r) or is_typo(r, key) for r in real)):
+            continue
+        kept.append(option)
+        seen.add(key)
+    if len(kept) < MIN_DISTRACTORS:
+        raise BoardError(f"the board needs at least {MIN_DISTRACTORS} distractors that are clearly wrong "
+                         "(different from every answer and alias)")
+    return kept[:MAX_DISTRACTORS]
+
+
 def parse_board(reply: str, page_count: int) -> Board:
     """Check the AI's reply against every board rule and return a Board, or raise BoardError."""
     data = extract_json(reply)
@@ -97,6 +132,7 @@ def parse_board(reply: str, page_count: int) -> Board:
             raise BoardError(f"{where} must be a JSON object")
         text = _text_field(item, "text", where, 60)
         explanation = _text_field(item, "explanation", where, 300)
+        clue = _text_field(item, "clue", where, 200)
 
         points, page = item.get("points"), item.get("page")
         if not isinstance(points, int) or isinstance(points, bool) or points < 1:
@@ -112,7 +148,8 @@ def parse_board(reply: str, page_count: int) -> Board:
         aliases = item.get("aliases", [])
         if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
             raise BoardError(f"{where} 'aliases' must be a list of strings")
-        answers.append(Answer(text, points, page, explanation, tuple(a.strip() for a in aliases if a.strip())))
+        answers.append(Answer(text, points, page, explanation,
+                              tuple(a.strip() for a in aliases if a.strip()), clue))
 
     total = sum(answer.points for answer in answers)
     if total != TOTAL_POINTS:
@@ -129,10 +166,11 @@ def parse_board(reply: str, page_count: int) -> Board:
             if key and key != own and key not in answer_keys and key not in kept:
                 aliases.append(alias)
                 kept.add(key)
-        cleaned.append(Answer(answer.text, answer.points, answer.page, answer.explanation, tuple(aliases)))
+        clue = mask_clue(answer.clue, [answer.text, *aliases])
+        cleaned.append(Answer(answer.text, answer.points, answer.page, answer.explanation, tuple(aliases), clue))
 
     cleaned.sort(key=lambda a: a.points, reverse=True)
-    return Board(topic, question, cleaned)
+    return Board(topic, question, cleaned, _parse_distractors(data, cleaned))
 
 
 def generate_board(lecture: Lecture, focus_topics: list[str] | None = None,
