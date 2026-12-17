@@ -1,0 +1,135 @@
+"""Tests for checking the AI's board and for the retry when a board is rejected.
+
+These tests use a FAKE AI (a plain Python function), so they never call the real API.
+"""
+
+import copy
+import json
+
+import pytest
+
+from src.board import BoardError, generate_board, normalise, parse_board
+from src.lecture_loader import Lecture
+from src.prompts import BOARD_SYSTEM_PROMPT
+
+GOOD = {
+    "topic": "Enzymes",
+    "question": "Name factors that affect enzyme activity",
+    "answers": [
+        {"text": "pH", "points": 25, "aliases": ["acidity"], "page": 2, "explanation": "Each enzyme has an ideal pH."},
+        {"text": "Temperature", "points": 35, "aliases": ["temp", "heat"], "page": 1, "explanation": "Heat changes the rate."},
+        {"text": "Substrate concentration", "points": 20, "aliases": ["amount of substrate"], "page": 2, "explanation": "More substrate, faster, up to a limit."},
+        {"text": "Inhibitors", "points": 20, "aliases": ["blockers"], "page": 3, "explanation": "Inhibitors slow enzymes down."},
+    ],
+}
+
+
+def reply(data=None, wrap=False):
+    """Turn a board dict into an AI-style reply string, optionally wrapped in ```json fences."""
+    text = json.dumps(GOOD if data is None else data)
+    return f"Here is the board:\n```json\n{text}\n```" if wrap else text
+
+
+def changed(**edits):
+    """A copy of the good board with some fields of the first answer changed."""
+    data = copy.deepcopy(GOOD)
+    data["answers"][0].update(edits)
+    return data
+
+
+def test_good_board_accepted_and_sorted_by_points():
+    """A valid board is accepted, with the highest-point answer first."""
+    board = parse_board(reply(), page_count=3)
+    assert [a.text for a in board.answers] == ["Temperature", "pH", "Substrate concentration", "Inhibitors"]
+    assert sum(a.points for a in board.answers) == 100
+
+
+def test_json_inside_code_fences_accepted():
+    """The AI sometimes wraps JSON in ```json fences or adds a sentence; that is still fine."""
+    assert parse_board(reply(wrap=True), page_count=3).topic == "Enzymes"
+
+
+@pytest.mark.parametrize("data, message", [
+    ({**GOOD, "answers": GOOD["answers"][:3]}, "4 to 6 answers"),
+    (changed(points=30), "add up to 105"),
+    (changed(points=25.5), "whole-number points"),
+    (changed(points=True), "whole-number points"),
+    (changed(page=9), "page 9"),
+    (changed(text="temperature"), "more than once"),
+    (changed(explanation=""), "explanation"),
+    ({**GOOD, "question": ""}, "question"),
+    (changed(aliases="temp"), "aliases"),
+])
+def test_rule_breaking_boards_rejected(data, message):
+    """Each broken rule is rejected with a reason that can be sent back to the AI."""
+    with pytest.raises(BoardError, match=message):
+        parse_board(reply(data), page_count=3)
+
+
+def test_non_json_reply_rejected():
+    """A reply with no JSON at all is rejected."""
+    with pytest.raises(BoardError, match="JSON"):
+        parse_board("Sorry, I can't make a board.", page_count=3)
+
+
+def test_alias_that_names_another_answer_is_dropped():
+    """An alias equal to a different answer's text would make matching ambiguous, so it is removed."""
+    board = parse_board(reply(changed(aliases=["acidity", "Temperature", "ACIDITY"])), page_count=3)
+    ph = next(a for a in board.answers if a.text == "pH")
+    assert ph.aliases == ("acidity",)
+
+
+def test_normalise_ignores_case_spaces_and_punctuation():
+    """'  Temp. ' and 'temp' are treated as the same text."""
+    assert normalise("  Temp. ") == normalise("temp") == "temp"
+
+
+LECTURE = Lecture("Enzymes", ["temperature page", "pH page", "inhibitor page"])
+
+
+def test_generate_board_succeeds_first_time():
+    """With a good AI reply, one call is made and the board is returned."""
+    calls = []
+
+    def fake_ask(system, user, **kwargs):
+        calls.append(user)
+        return reply()
+
+    assert generate_board(LECTURE, ask=fake_ask).topic == "Enzymes"
+    assert len(calls) == 1
+
+
+def test_generate_board_retries_once_with_the_reason():
+    """A bad first reply triggers one retry, and the retry prompt explains what was wrong."""
+    replies = iter([reply(changed(points=30)), reply()])
+    prompts = []
+
+    def fake_ask(system, user, **kwargs):
+        assert system == BOARD_SYSTEM_PROMPT
+        prompts.append(user)
+        return next(replies)
+
+    board = generate_board(LECTURE, ask=fake_ask)
+    assert board.topic == "Enzymes" and len(prompts) == 2
+    assert "rejected because the points add up to 105" in prompts[1]
+
+
+def test_generate_board_gives_up_after_two_bad_replies():
+    """Two bad replies in a row end with a clear error instead of looping forever."""
+    def fake_ask(system, user, **kwargs):
+        return "not json"
+
+    with pytest.raises(BoardError, match="could not make a valid board"):
+        generate_board(LECTURE, ask=fake_ask)
+
+
+def test_focus_topics_and_page_markers_reach_the_prompt():
+    """Seasonal-mode topics and [Page N] markers are included in what the AI receives."""
+    seen = {}
+
+    def fake_ask(system, user, **kwargs):
+        seen["prompt"] = user
+        return reply()
+
+    generate_board(LECTURE, focus_topics=["pH", "inhibitors"], ask=fake_ask)
+    assert "pH; inhibitors" in seen["prompt"] and "[Page 3]" in seen["prompt"]

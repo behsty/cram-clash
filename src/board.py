@@ -1,0 +1,177 @@
+"""Create a game board with the AI, and check the AI's reply before the game uses it.
+
+The AI only *proposes* a board. This module decides whether it is acceptable:
+4-6 answers, whole-number points adding up to 100, no duplicates, real page numbers.
+If the reply breaks a rule, the AI gets one retry with the reason it was rejected.
+
+Command-line check (uses the real AI, costs a few cents):
+    python -m src.board data/my_lecture.pdf
+    python -m src.board data/my_lecture.pdf --focus "enzymes" "pH"
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Callable
+
+from src.ai_client import AIError, ask_ai
+from src.lecture_loader import Lecture, LectureError
+from src.prompts import BOARD_SYSTEM_PROMPT, make_board_prompt
+
+MIN_ANSWERS, MAX_ANSWERS = 4, 6
+TOTAL_POINTS = 100
+MAX_ATTEMPTS = 2            # first try + one retry
+
+
+class BoardError(ValueError):
+    """The AI's board broke a rule (or could not be made after retrying)."""
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One hidden answer on the board."""
+
+    text: str
+    points: int
+    page: int
+    explanation: str
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass
+class Board:
+    """One question with its hidden answers, highest points first."""
+
+    topic: str
+    question: str
+    answers: list[Answer] = field(default_factory=list)
+
+
+def normalise(text: str) -> str:
+    """Lower-case, remove punctuation and extra spaces, so 'Temp.' and ' temp ' compare equal."""
+    text = re.sub(r"[^\w\s]", " ", text.lower())
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def extract_json(reply: str) -> dict:
+    """Pull the JSON object out of the AI's reply, even if it is wrapped in ```json fences."""
+    start, end = reply.find("{"), reply.rfind("}")
+    if start == -1 or end <= start:
+        raise BoardError("the reply did not contain a JSON object")
+    try:
+        data = json.loads(reply[start:end + 1])
+    except json.JSONDecodeError as exc:
+        raise BoardError(f"the reply was not valid JSON ({exc.msg})") from None
+    if not isinstance(data, dict):
+        raise BoardError("the reply must be a JSON object")
+    return data
+
+
+def _text_field(data: dict, key: str, where: str, max_len: int) -> str:
+    """Read a required, non-empty string field of limited length."""
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise BoardError(f"{where} needs a non-empty '{key}'")
+    if len(value) > max_len:
+        raise BoardError(f"{where} '{key}' is longer than {max_len} characters")
+    return value.strip()
+
+
+def parse_board(reply: str, page_count: int) -> Board:
+    """Check the AI's reply against every board rule and return a Board, or raise BoardError."""
+    data = extract_json(reply)
+    topic = _text_field(data, "topic", "the board", 80)
+    question = _text_field(data, "question", "the board", 200)
+
+    raw_answers = data.get("answers")
+    if not isinstance(raw_answers, list) or not MIN_ANSWERS <= len(raw_answers) <= MAX_ANSWERS:
+        raise BoardError(f"the board must have {MIN_ANSWERS} to {MAX_ANSWERS} answers")
+
+    answers, seen = [], set()
+    for number, item in enumerate(raw_answers, start=1):
+        where = f"answer {number}"
+        if not isinstance(item, dict):
+            raise BoardError(f"{where} must be a JSON object")
+        text = _text_field(item, "text", where, 60)
+        explanation = _text_field(item, "explanation", where, 300)
+
+        points, page = item.get("points"), item.get("page")
+        if not isinstance(points, int) or isinstance(points, bool) or points < 1:
+            raise BoardError(f"{where} needs whole-number points of at least 1")
+        if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= page_count:
+            raise BoardError(f"{where} has page {page!r}, but the lecture has pages 1 to {page_count}")
+
+        key = normalise(text)
+        if key in seen:
+            raise BoardError(f"{where} ({text!r}) appears more than once")
+        seen.add(key)
+
+        aliases = item.get("aliases", [])
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            raise BoardError(f"{where} 'aliases' must be a list of strings")
+        answers.append(Answer(text, points, page, explanation, tuple(a.strip() for a in aliases if a.strip())))
+
+    total = sum(answer.points for answer in answers)
+    if total != TOTAL_POINTS:
+        raise BoardError(f"the points add up to {total}, but they must add up to exactly {TOTAL_POINTS}")
+
+    # An alias that also names a different answer would make matching ambiguous: drop it.
+    answer_keys = {normalise(a.text) for a in answers}
+    cleaned = []
+    for answer in answers:
+        own = normalise(answer.text)
+        aliases, kept = [], set()
+        for alias in answer.aliases:
+            key = normalise(alias)
+            if key and key != own and key not in answer_keys and key not in kept:
+                aliases.append(alias)
+                kept.add(key)
+        cleaned.append(Answer(answer.text, answer.points, answer.page, answer.explanation, tuple(aliases)))
+
+    cleaned.sort(key=lambda a: a.points, reverse=True)
+    return Board(topic, question, cleaned)
+
+
+def generate_board(lecture: Lecture, focus_topics: list[str] | None = None,
+                   ask: Callable[..., str] = ask_ai) -> Board:
+    """Ask the AI for a board and return it once it passes every check (one retry allowed).
+
+    `ask` can be replaced in tests with a fake function, so tests never call the real AI.
+    """
+    prompt = make_board_prompt(lecture.title, lecture.to_prompt_text(), focus_topics)
+    last_error = None
+    for _ in range(MAX_ATTEMPTS):
+        reply = ask(BOARD_SYSTEM_PROMPT, prompt, effort="medium", max_tokens=8000)
+        try:
+            return parse_board(reply, lecture.page_count)
+        except BoardError as exc:
+            last_error = exc
+            prompt = (prompt + f"\n\nYour previous board was rejected because {exc}. "
+                      "Fix this and reply again with ONLY the JSON object.")
+    raise BoardError(f"The AI could not make a valid board ({last_error}). Please try again.")
+
+
+def main() -> None:
+    """Command-line check: build one board from a real lecture and print it."""
+    from src.lecture_loader import load_lecture
+
+    parser = argparse.ArgumentParser(description="Generate one Cram Clash board from a lecture file.")
+    parser.add_argument("lecture")
+    parser.add_argument("--focus", nargs="*", help="weak topics to focus on")
+    args = parser.parse_args()
+
+    try:
+        board = generate_board(load_lecture(args.lecture), args.focus)
+    except (LectureError, BoardError, AIError) as exc:
+        raise SystemExit(f"Error: {exc}")
+    print(f"Topic: {board.topic}\nQ: {board.question}\n")
+    for answer in board.answers:
+        print(f"  {answer.points:>3} pts  {answer.text}  (p.{answer.page})  aliases: {', '.join(answer.aliases)}")
+        print(f"          {answer.explanation}")
+
+
+if __name__ == "__main__":
+    main()

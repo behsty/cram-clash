@@ -1,6 +1,6 @@
 Flask>=3.0,<4
-anthropic
-groq
-pypdf
-python-dotenv
-pytest
+anthropic>=2.22
+groq>=1.7
+pypdf>=7.0
+python-dotenv>=1.0
+pytest>=8
