@@ -1,0 +1,15 @@
+# Secrets - never commit
+.env
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# App data (local database, uploaded lectures)
+data/
+
+# macOS
+.DS_Store
